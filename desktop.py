@@ -139,6 +139,11 @@ def main():
             pass
         shutting_down.set()
         checkpoint()
+        # The 5-second checkpoint job can fire while the executor is closing and logs a
+        # harmless "cannot schedule new futures after shutdown" traceback; the state was
+        # just saved above, so mute the scheduler's log for the exit.
+        import logging
+        logging.getLogger('apscheduler').setLevel(logging.CRITICAL)
         routes.scheduler.shutdown(wait=False)
         tray.stop()
         server.close()

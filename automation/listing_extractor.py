@@ -189,7 +189,7 @@ _PHOTO_CANDIDATES_JS = r"""
 
 _LARGE_PHOTO_JS = r"""
   const imgs = (function () {""" + _PHOTO_CANDIDATES_JS + r"""})()
-    .filter(i => i.getBoundingClientRect().width > 150)
+    .filter(i => { const r = i.getBoundingClientRect(); return Math.max(r.width, r.height) > 150; })
     .sort((a, b) => {
       const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
       return rb.width * rb.height - ra.width * ra.height;
@@ -199,7 +199,7 @@ _LARGE_PHOTO_JS = r"""
 
 _THUMBNAILS_JS = r"""
   return (function () {""" + _PHOTO_CANDIDATES_JS + r"""})()
-    .filter(i => i.getBoundingClientRect().width < 120)
+    .filter(i => { const r = i.getBoundingClientRect(); return Math.max(r.width, r.height) < 120; })
     .map(i => i.closest('[role="button"],[tabindex]') || i);
 """
 
@@ -482,5 +482,8 @@ def _run(account, keywords, count):
                     account_lock.release()
                 except RuntimeError:
                     pass
+        # Ad Research reuses this module's page readers, which check _stop: a Stop left set
+        # here would make every later research run stop before reading any listing.
+        _stop.clear()
         # The saved templates live in Backup Posts now; drop the per-run result list.
         _update(running=False, finished_at=time.time(), items=[])
