@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import sys
 import threading
+from urllib.parse import urljoin
 from uuid import uuid4
 
 import requests
@@ -76,6 +77,25 @@ def fetch(url, **kwargs):
     return response
 
 
+def release_folder(response):
+    """The github.com/<repo>/releases/download/<tag>/ URL the latest-release redirect went through."""
+    for hop in [*response.history, response]:
+        url = urljoin(hop.url, hop.headers.get('Location', '')) if hop.is_redirect else hop.url
+        if '/releases/download/' in url and '/releases/latest/' not in url:
+            return url.rsplit('/', 1)[0] + '/'
+    raise ValueError('GitHub did not point to a release download.')
+
+
+def package_size(url):
+    """Size in bytes for the update message; 0 when unknown (the download still reports progress)."""
+    try:
+        response = requests.head(url, allow_redirects=True, timeout=(10, 30))
+        response.raise_for_status()
+        return max(0, int(response.headers.get('Content-Length', 0)))
+    except (requests.RequestException, ValueError, TypeError):
+        return 0
+
+
 def check():
     global _ready
     with _lock:
@@ -88,14 +108,19 @@ def check():
         global _ready
         try:
             cfg = config()
-            release = fetch('https://api.github.com/repos/' + cfg['repository'] + '/releases/latest', headers={'Accept': 'application/vnd.github+json'}).json()
-            assets = {item['name']: item['browser_download_url'] for item in release['assets']}
-            raw = fetch(assets['manifest.json']).content
-            signature = fetch(assets['manifest.sig']).content
+            # The releases/latest/download link is a plain redirect, not the GitHub API, so it
+            # isn't subject to the API's 60-requests-per-hour limit per IP address.
+            response = fetch('https://github.com/' + cfg['repository'] + '/releases/latest/download/manifest.json')
+            raw = response.content
+            # The redirect lands on that release's own download folder; take every other file from
+            # there, so the signature and package can't come from a release published mid-check.
+            folder_url = release_folder(response)
+            signature = fetch(folder_url + 'manifest.sig').content
             manifest = verify_manifest(raw, signature, cfg['update_public_key'])
-            size = next((item.get('size', 0) for item in release['assets'] if item['name'] == manifest['asset']), 0)
             available = Version(manifest['version']) > Version(cfg['version'])
-            _ready = (manifest, raw, signature, assets[manifest['asset']]) if available else None
+            package_url = folder_url + manifest['asset']
+            size = package_size(package_url) if available else 0
+            _ready = (manifest, raw, signature, package_url) if available else None
             set_status(state='available' if available else 'current', available=available, latest_version=manifest['version'], message=f'An update is available ({size / 1_000_000:.1f} MB).' if available and size else 'An update is available.' if available else 'You have the latest version.', total_bytes=size, resets_listings=bool(manifest.get('reset_databases')))
         except Exception as exc:
             set_status(state='error', available=False, message='Could not check for updates: ' + str(exc))
